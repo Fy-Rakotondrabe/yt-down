@@ -1,0 +1,48 @@
+{
+  "name": "yt-down",
+  "version": "1.0.0",
+  "description": "YouTube downloader CLI + npm package — quality, format, audio, playlists, chapter splitting",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    }
+  },
+  "bin": {
+    "yt-down": "./bin/yt-down.js"
+  },
+  "files": [
+    "dist",
+    "bin"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx src/cli.ts",
+    "start": "node bin/yt-down.js",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": [
+    "youtube",
+    "downloader",
+    "yt-dlp",
+    "video",
+    "audio"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@inquirer/prompts": "^7.5.2",
+    "chalk": "^5.4.1",
+    "cli-progress": "^3.12.0",
+    "ora": "^8.2.0",
+    "yt-dlp-exec": "^1.0.2"
+  },
+  "devDependencies": {
+    "@types/cli-progress": "^3.11.6",
+    "@types/node": "^25.9.3",
+    "tsx": "^4.22.4",
+    "typescript": "^6.0.3"
+  }
+}
