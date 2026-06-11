@@ -32,6 +32,9 @@
     "audio"
   ],
   "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
   "dependencies": {
     "@inquirer/prompts": "^7.5.2",
     "chalk": "^5.4.1",
