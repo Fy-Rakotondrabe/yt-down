@@ -1,5 +1,5 @@
 {
-  "name": "yt-down",
+  "name": "@fy_rakotondrabe/yt-down",
   "version": "1.0.0",
   "description": "YouTube downloader CLI + npm package — quality, format, audio, playlists, chapter splitting",
   "type": "module",
@@ -12,7 +12,7 @@
     }
   },
   "bin": {
-    "yt-down": "./bin/yt-down.js"
+    "yt-down": "bin/yt-down.js"
   },
   "files": [
     "dist",

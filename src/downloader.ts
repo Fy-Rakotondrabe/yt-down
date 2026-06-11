@@ -99,7 +99,44 @@ export async function getPlaylistInfo(url: string): Promise<PlaylistInfo> {
   }
 }
 
-export function download(url: string, opts: DownloadOptions = {}): Promise<void> {
+class NetworkError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'NetworkError'
+  }
+}
+
+const NETWORK_ERROR_PATTERNS = [
+  /timed? ?out/i,
+  /connection reset/i,
+  /network (is )?unreachable/i,
+  /connection refused/i,
+  /unable to connect/i,
+  /failed to establish/i,
+  /remotedisconnected/i,
+  /incompleteread/i,
+  /max retries exceeded/i,
+  /ssl.*error/i,
+  /read timed? ?out/i,
+  /got server http error.*5\d\d/i,
+  /http error 5\d\d/i,
+  /http error 429/i,
+  /no route to host/i,
+  /temporary failure in name resolution/i,
+]
+
+function isNetworkErrorLine(line: string): boolean {
+  return NETWORK_ERROR_PATTERNS.some(re => re.test(line))
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+function buildFlags(
+  url: string,
+  opts: DownloadOptions,
+): import('yt-dlp-exec').YtFlags & Record<string, unknown> {
   const {
     outputDir = DEFAULT_OUTPUT_DIR,
     quality = 'best',
@@ -108,25 +145,25 @@ export function download(url: string, opts: DownloadOptions = {}): Promise<void>
     audioFormat = 'mp3',
     splitChapters = false,
     playlistItems = null,
-    onProgress,
-    onLog,
   } = opts
 
   const flags = {
     noMtime: true,
     newline: true,
-    // Continue past individual video failures (unavailable, geo-blocked, etc.)
-    // so the rest of the playlist still downloads.
     ignoreErrors: true,
+    // yt-dlp internal retry flags for per-request and per-fragment failures
+    retries: 10,
+    fragmentRetries: 10,
+    socketTimeout: 30,
     output: path.join(
       outputDir,
       '%(playlist_index)s%(playlist_index& - |)s%(title)s.%(ext)s',
     ),
-    // Per-directory archive: yt-dlp records each downloaded video ID and
-    // skips it on any subsequent attempt — prevents re-downloads within a run
-    // and across future runs of the same playlist.
     downloadArchive: path.join(outputDir, '.yt-dlp-archive'),
   } as import('yt-dlp-exec').YtFlags & Record<string, unknown>
+
+  // resume partial file instead of restarting on retry
+  flags['continue'] = true
 
   if (audioOnly) {
     flags.extractAudio = true
@@ -137,20 +174,19 @@ export function download(url: string, opts: DownloadOptions = {}): Promise<void>
     flags.mergeOutputFormat = videoFormat
   }
 
-  if (splitChapters) {
-    ;(flags as Record<string, unknown>)['splitChapters'] = true
-  }
+  if (splitChapters) flags['splitChapters'] = true
+  if (playlistItems) flags.playlistItems = playlistItems
 
-  if (playlistItems) {
-    flags.playlistItems = playlistItems
-  }
+  return flags
+}
+
+function downloadOnce(url: string, opts: DownloadOptions): Promise<void> {
+  const { outputDir = DEFAULT_OUTPUT_DIR, splitChapters = false, onProgress, onLog } = opts
+  const flags = buildFlags(url, opts)
 
   return new Promise<void>((resolve, reject) => {
-    // Track the original file so we can delete it after chapter splitting.
-    // yt-dlp prints "[download] Destination: <file>" for the main download
-    // and "[Merger] Merging formats into "<file>"" when muxing streams.
-    // Chapter files are announced under "[SplitChapters]", not "[download]".
     let originalFile: string | null = null
+    let sawNetworkError = false
 
     const proc = (ytDlpExec as unknown as YtDlpWithExec).exec(url, flags)
 
@@ -159,6 +195,7 @@ export function download(url: string, opts: DownloadOptions = {}): Promise<void>
       for (const line of lines) {
         onLog?.(line)
 
+        // track original file for chapter-split cleanup
         if (splitChapters) {
           const dlDest = line.match(/^\[download\] Destination: (.+)$/)
           if (dlDest) originalFile = dlDest[1].trim()
@@ -174,18 +211,24 @@ export function download(url: string, opts: DownloadOptions = {}): Promise<void>
     })
 
     proc.stderr?.on('data', (chunk: Buffer) => {
-      onLog?.('[err] ' + chunk.toString().trim())
+      const text = chunk.toString().trim()
+      onLog?.('[err] ' + text)
+      if (isNetworkErrorLine(text)) sawNetworkError = true
     })
 
-    proc.on('error', reject)
+    proc.on('error', err => {
+      if (isNetworkErrorLine(err.message)) reject(new NetworkError(err.message))
+      else reject(err)
+    })
+
     proc.on('close', (code: number | null) => {
-      // code 0  → full success
-      // code 1  → completed with some skipped/failed items (--ignore-errors mode)
-      // code 101→ nothing to download (all already in archive)
-      // anything else → hard failure
+      // code 0   → full success
+      // code 1   → completed with some skipped/failed items (--ignore-errors)
+      // code 101 → nothing to download (all already in archive)
       const isHardFailure = code !== null && code !== 0 && code !== 1 && code !== 101
       if (isHardFailure) {
-        reject(new Error(`yt-dlp exited with code ${code}`))
+        const msg = `yt-dlp exited with code ${code}`
+        reject(sawNetworkError ? new NetworkError(msg) : new Error(msg))
         return
       }
 
@@ -194,13 +237,35 @@ export function download(url: string, opts: DownloadOptions = {}): Promise<void>
           fs.unlinkSync(originalFile)
           onLog?.(`[yt-down] Deleted original: ${path.basename(originalFile)}`)
         } catch {
-          // non-fatal — chapter files are already saved
+          // non-fatal — chapter files already saved
         }
       }
 
       resolve()
     })
   })
+}
+
+export async function download(url: string, opts: DownloadOptions = {}): Promise<void> {
+  const { maxRetries = 3, retryDelay = 3000, onLog } = opts
+
+  for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
+    try {
+      await downloadOnce(url, opts)
+      return
+    } catch (err) {
+      const isLast = attempt > maxRetries
+      const isNetwork = err instanceof NetworkError
+
+      if (isLast || !isNetwork) throw err
+
+      const wait = retryDelay * Math.pow(2, attempt - 1)
+      onLog?.(
+        `[yt-down] Network error — retry ${attempt}/${maxRetries} in ${Math.round(wait / 1000)}s…`,
+      )
+      await sleep(wait)
+    }
+  }
 }
 
 function parseProgress(line: string): ProgressInfo {

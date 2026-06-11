@@ -61,6 +61,8 @@ export interface DownloadOptions {
   audioFormat?: string
   splitChapters?: boolean
   playlistItems?: string | null
+  maxRetries?: number
+  retryDelay?: number
   onProgress?: (progress: ProgressInfo) => void
   onLog?: (line: string) => void
 }
